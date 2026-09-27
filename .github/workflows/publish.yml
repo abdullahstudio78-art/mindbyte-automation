@@ -16,9 +16,36 @@ on:
   # doubling the publish rate without doubling the brief supply would have
   # meant most videos silently fell back to the original random topic
   # picker instead of using the weekly-informed briefs.
+  #
+  # BUMPED TO 5/DAY on 2026-09-27 (user's explicit decision, one week after
+  # the 2026-09-21 retention fixes - title card removed, thumbnail-set
+  # verified, quality-gate retry added). Studio data at the 1-week mark
+  # showed "stayed to watch" on post-fix Shorts at 45.2%, up from the
+  # pre-fix 7.7% swipe-away-dominated baseline - confirmation the content
+  # itself is no longer actively repelling viewers, so the next lever is
+  # sheer publishing volume/frequency feeding the algorithm more signal to
+  # work with. Five runs spread ~4-5h apart across the day (rather than
+  # evenly every 4.8h, offset slightly from Publish Facebook Reel's
+  # 06/10/18 UTC slots and Facebook Analytics Sync's 08:00 slot purely so
+  # the two channels' logs are easier to tell apart when debugging - GitHub
+  # Actions runs them on independent runners either way) for a global
+  # audience instead of clustering. Paired with raising
+  # NEW_SHORTS_IDEAS_PER_WEEK in weekly_review.py from 14 to 35 (5/day * 7)
+  # so the self-improving queue keeps up with the higher consumption rate -
+  # same reasoning as the 2/day bump above.
+  #
+  # Quota note: each YouTube upload costs ~1600 units against the daily
+  # 10,000-unit YouTube Data API quota. 5 uploads/day is ~8,000 units
+  # before thumbnail-set and playlist calls - tight. If quota errors start
+  # appearing in the "Run pipeline" log, that's the first place to look
+  # (either request a quota increase from Google, or scale back this
+  # schedule) before assuming the pipeline itself broke.
   schedule:
-    - cron: '0 2 * * *'
-    - cron: '0 14 * * *'
+    - cron: '0 1 * * *'
+    - cron: '30 5 * * *'
+    - cron: '0 11 * * *'
+    - cron: '30 15 * * *'
+    - cron: '0 20 * * *'
   workflow_dispatch: {}
 
 jobs:
