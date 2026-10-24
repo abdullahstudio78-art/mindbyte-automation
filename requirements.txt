@@ -2,7 +2,7 @@ google-generativeai==0.8.3
 google-api-python-client==2.149.0
 google-auth==2.35.0
 google-auth-oauthlib==1.2.1
-edge-tts==7.2.8
+edge-tts==7.3.1
 requests==2.32.3
 Pillow==10.4.0
 opencv-python-headless==4.13.0.92
