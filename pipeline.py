@@ -2912,7 +2912,7 @@ def visual_approach_tag(storyboard: list, clip_count: int) -> str:
 def assemble_video(clip_paths: list, segment_durations: list, audio_path: str,
                     ass_path: str, output_path: str, storyboard: list = None,
                     title_card_path: str = None, watermark_path: str = None,
-                    subscribe_badge_path: str = None) -> None:
+                    subscribe_badge_path: str = None, clean_visuals: bool = False) -> None:
     # Each clip is trimmed to the real measured duration of the sentence it
     # illustrates (see generate_voiceover_segments), so cuts land exactly on
     # sentence boundaries instead of an even, content-blind split. zip()
@@ -2938,7 +2938,7 @@ def assemble_video(clip_paths: list, segment_durations: list, audio_path: str,
                 "-vf",
                 f"scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:force_original_aspect_ratio=increase,"
                 f"crop={VIDEO_WIDTH}:{VIDEO_HEIGHT},fps=30,setsar=1,"
-                f"{grade}",
+                f"{grade}" + (",tpad=stop_mode=clone:stop_duration=0.1" if clean_visuals else ""),
                 "-an", "-c:v", "libx264", "-preset", "medium", "-crf", "18",
                 "-pix_fmt", "yuv420p",
                 norm_path,
@@ -2972,7 +2972,7 @@ def assemble_video(clip_paths: list, segment_durations: list, audio_path: str,
     # force_style override is needed here (content-strategy phase 2,
     # 2026-07-19 - previously this used a plain .srt + force_style, which
     # can't do the per-word highlighting an .ass file's override tags can).
-    ass_escaped = ass_path.replace(":", r"\:")
+    ass_escaped = ass_path.replace(":", r"\:") if ass_path else ""
 
     # Subscribe cue burned in for the last SUBSCRIBE_BADGE_SECONDS of the
     # video, positioned near the TOP of the frame (captions own the bottom)
@@ -3004,7 +3004,8 @@ def assemble_video(clip_paths: list, segment_durations: list, audio_path: str,
     # is bounded only by -shortest, so it persists for the whole video.
     # Verified locally with a synthetic render (solid-color test clips +
     # a sine-tone track) before this went live.
-    filter_stages = [f"[0:v]subtitles={ass_escaped},{follow_overlay}[capped]"]
+    initial_filter = "null" if clean_visuals else f"subtitles={ass_escaped},{follow_overlay}"
+    filter_stages = [f"[0:v]{initial_filter}[capped]"]
     extra_input_args = []
     next_input_index = 2  # 0=silent_video, 1=audio_path
     last_label = "capped"
@@ -3115,6 +3116,8 @@ def upload_to_youtube(access_token: str, video_path: str, title: str, descriptio
             "description": description,
             "tags": tags,
             "categoryId": "27",  # Education
+            "defaultLanguage": "en",
+            "defaultAudioLanguage": "en",
         },
         "status": {
             "privacyStatus": "private",
@@ -3623,6 +3626,291 @@ def get_recent_structures(access_token: str, limit: int = 4) -> list:
 RUN_TOPIC_ATTEMPTS = 2  # see 2026-09-21 comment in main() below
 
 
+DARK_SHORT_PILLAR = "Psychology Experiments & Stories"
+DARK_SHORT_SECONDS = 40
+DARK_SHORT_SERIES = "dark-psychology-v1"
+DARK_SHORT_TOPICS = (
+    "When a favor turns into a debt",
+    "The apology that makes you comfort the person who hurt you",
+    "When a joke becomes a test of your boundaries",
+    "Moving the goalposts after you meet an agreement",
+    "Why hot-and-cold attention keeps you checking your phone",
+    "When someone asks you to keep an uncomfortable secret",
+    "A false deadline that pressures you to say yes",
+    "When a compliment makes it harder to disagree",
+    "When someone retells an argument with the context missing",
+    "When a request gets bigger after the first yes",
+    "When a friend speaks for everyone to pressure you",
+    "The difference between taking a pause and using silence as punishment",
+    "When a private criticism becomes a public joke",
+    "A gift used to rush a commitment",
+    "When an invitation makes you responsible for everyone else's feelings",
+    "The difference between a misunderstanding and repeated blame-shifting",
+    "When someone uses an old mistake to dismiss a new concern",
+    "Why a second opinion matters when someone demands secrecy",
+    "When a choice is framed as proof of loyalty",
+    "A subtle change from asking to assuming your consent",
+    "When someone criticizes you for asking a reasonable question",
+    "When an apology is followed by the same pressure",
+    "When urgency shows up only after you ask for details",
+    "When a favor comes with rules you never agreed to",
+    "When a person uses comparison to make you compete for approval",
+    "The pressure of being told that everyone else already agreed",
+    "When agreeing to help is treated as agreeing to be available forever",
+    "When protecting your time is called selfish",
+    "When someone tests a boundary by calling it an exception",
+    "Why being flattered can make a request harder to evaluate",
+    "When someone takes credit for your decision after you say no",
+    "The difference between feedback and public embarrassment",
+    "When someone treats your silence as agreement",
+    "When changing your mind is framed as betrayal",
+    "When an argument shifts from what happened to what kind of person you are",
+    "When someone demands an answer before you can check the facts",
+    "What repeated last-minute changes do to a shared agreement",
+    "When a promise is used to end a conversation without addressing the concern",
+    "When someone asks for reassurance instead of answering your question",
+    "When someone labels a normal boundary as overreacting",
+)
+
+
+def select_dark_short_topic(access_token: str, attempted: set) -> str:
+    rows = sheet_get(access_token, "UsedTopics!A2:A")
+    used = {row[0].strip().casefold() for row in rows if row} | attempted
+    available = [topic for topic in DARK_SHORT_TOPICS if topic.casefold() not in used]
+    if available:
+        return random.choice(available)
+    topic = generate_fresh_topic(DARK_SHORT_PILLAR, used)
+    if not topic:
+        raise RuntimeError("No unused dark psychology topic was available")
+    return topic
+
+
+def generate_dark_short(topic: str, feedback: str = "") -> dict:
+    prompt = f"""Write one original, 40-second MindByte story about {json.dumps(topic)}.
+    Show a fictional, recognizable moment where someone notices social pressure.
+    Open with an action or a line of dialogue. Build tension, reveal the behavior,
+    and finish with a practical boundary or observation. Keep it suspenseful and
+    specific. Don't diagnose people, promise mind-reading, or teach manipulation.
+    Write 8 or 9 short story beats. Include exactly one spoken closing line that
+    invites a relevant comment or subscription, up to 12 words. Total 86 to 102
+    words including the closing line.
+    Supply one short stock-search query per spoken beat, including the closing
+    line. In the opening or reveal include an animated shadow character or moving
+    silhouette. For other beats match the physical action and emotional shift.
+    Keep the visual world coherent: hooded figures, low-key light, blue shadows,
+    night interiors. Avoid gore, literal demons, and random filler.
+    Previous feedback: {feedback or "None"}
+    Return JSON with title, description, sentences (list), cta_line, visual_keywords
+    (list including a query for the CTA), tags (5-12 distinct search terms), and
+    hook_type ("story", "mystery", "emotional", "question" or "assumptive")."""
+    script = json.loads(call_groq(prompt))
+    sentences = script.get("sentences")
+    keywords = script.get("visual_keywords")
+    tags = script.get("tags")
+    cta = script.get("cta_line")
+    if not isinstance(sentences, list) or not 8 <= len(sentences) <= 9:
+        raise ValueError("Dark Short must have 8 or 9 story beats")
+    if not all(isinstance(line, str) and line.strip() for line in sentences):
+        raise ValueError("Each story beat needs a spoken line")
+    if not isinstance(cta, str) or not 1 <= len(cta.split()) <= 12:
+        raise ValueError("Missing or too long spoken CTA")
+    if not isinstance(keywords, list) or len(keywords) != len(sentences) + 1:
+        raise ValueError("Each spoken beat needs its own stock query")
+    if not all(isinstance(query, str) and query.strip() for query in keywords):
+        raise ValueError("Stock queries must be nonempty text")
+    if not isinstance(tags, list) or not 5 <= len(tags) <= 12 or not all(
+        isinstance(tag, str) and tag.strip() for tag in tags
+    ):
+        raise ValueError("Provide 5 to 12 valid search tags")
+    word_count = len(" ".join([*sentences, cta]).split())
+    if not 86 <= word_count <= 102:
+        raise ValueError(f"Expected 86–102 spoken words, got {word_count}")
+    for field in ("title", "description"):
+        if not isinstance(script.get(field), str) or not script[field].strip():
+            raise ValueError(f"Missing {field}")
+    return script
+
+
+def fit_dark_short_voice(audio_path: str, durations: list, workdir: str) -> tuple:
+    rate = ffprobe_duration(audio_path) / (DARK_SHORT_SECONDS - 0.2)
+    if not 0.85 <= rate <= 1.20:
+        raise ValueError(f"Narration needs an unnatural speed adjustment ({rate:.2f}x)")
+    fitted = os.path.join(workdir, "voice_40s.mp3")
+    subprocess.run(
+        ["ffmpeg", "-y", "-i", audio_path, "-af", f"atempo={rate:.6f},apad",
+         "-t", str(DARK_SHORT_SECONDS), fitted],
+        check=True, capture_output=True, timeout=45,
+    )
+    total = sum(durations)
+    return fitted, [duration * DARK_SHORT_SECONDS / total for duration in durations]
+
+
+def gather_dark_short_clips(queries: list, durations: list, workdir: str) -> tuple:
+    import hashlib
+
+    used_ids = set()
+    fingerprints = set()
+    paths, credits = [], []
+    for index, (query, duration) in enumerate(zip(queries, durations, strict=True)):
+        guides = (f"{query} dark cinematic", query)
+        if index == 0:
+            guides = ("animated hooded silhouette night", *guides)
+        dest = os.path.join(workdir, f"clip_{index}.mp4")
+        accepted = None
+        for guide in guides:
+            try:
+                candidates = search_multi_source_candidates(guide, used_ids, search_pexels_candidates)
+            except requests.RequestException:
+                print(f"[pipeline] dark footage search unavailable for beat {index + 1}: {guide}")
+                continue
+            for candidate in candidates[:5]:
+                asset_id = candidate["id"]
+                if asset_id in used_ids:
+                    continue
+                used_ids.add(asset_id)
+                try:
+                    download_file(candidate["url"], dest)
+                    if ffprobe_duration(dest) < duration:
+                        continue
+                    with open(dest, "rb") as media:
+                        fingerprint = hashlib.file_digest(media, "sha256").digest()
+                except (OSError, ValueError, requests.RequestException, subprocess.SubprocessError):
+                    continue
+                if fingerprint in fingerprints:
+                    continue
+                fingerprints.add(fingerprint)
+                accepted = candidate
+                break
+            if accepted:
+                break
+        if not accepted:
+            raise RuntimeError(f"No distinct stock clip matched dark Short beat {index + 1}: {query}")
+        print(f"[pipeline] dark beat {index + 1}: {accepted.get('source', 'stock')} {accepted['id']}")
+        paths.append(dest)
+        if accepted.get("attribution"):
+            credits.append(accepted["attribution"])
+    return paths, list(dict.fromkeys(credits))
+
+
+def write_dark_short_captions(path: str, lines: list, durations: list) -> None:
+    def stamp(seconds: float) -> str:
+        milliseconds = round(seconds * 1000)
+        return (f"{milliseconds // 3600000:02d}:{milliseconds // 60000 % 60:02d}:"
+                f"{milliseconds // 1000 % 60:02d},{milliseconds % 1000:03d}")
+
+    elapsed = 0.0
+    with open(path, "w", encoding="utf-8") as captions:
+        for index, (line, duration) in enumerate(zip(lines, durations, strict=True), 1):
+            end = elapsed + duration
+            captions.write(f"{index}\n{stamp(elapsed)} --> {stamp(end)}\n{line}\n\n")
+            elapsed = end
+
+
+def render_dark_short(topic: str, workdir: str) -> tuple:
+    feedback = ""
+    for _ in range(MAX_SCRIPT_ATTEMPTS):
+        try:
+            script = generate_dark_short(topic, feedback)
+            quality = score_quality(topic, DARK_SHORT_PILLAR, script)
+            compliance = compliance_check(script)
+            if quality["score"] >= QUALITY_THRESHOLD and compliance["passed"]:
+                lines = [*script["sentences"], script["cta_line"]]
+                audio, durations = generate_voiceover_segments(lines, workdir, DARK_SHORT_PILLAR)
+                audio, durations = fit_dark_short_voice(audio, durations, workdir)
+                break
+            feedback = f"Quality: {quality['notes']}; compliance: {compliance['notes']}"
+        except ValueError as exc:
+            feedback = str(exc)
+    else:
+        raise RuntimeError(f"The dark Short did not pass the script or pacing checks: {feedback}")
+
+    clips, credits = gather_dark_short_clips(script["visual_keywords"], durations, workdir)
+    music_path = os.path.join(workdir, "music.mp3")
+    music = fetch_background_music(music_path, DARK_SHORT_PILLAR)
+    if not music:
+        subprocess.run(
+            ["ffmpeg", "-y", "-f", "lavfi", "-i",
+             "aevalsrc=0.016*sin(2*PI*73.42*t)+0.007*sin(2*PI*110*t):s=24000",
+             "-af", "afade=t=in:d=0.7,afade=t=out:st=38.7:d=1.3",
+             "-t", str(DARK_SHORT_SECONDS), music_path],
+            check=True, capture_output=True, timeout=45,
+        )
+        music = {"license": "cc0", "title": "MindByte original ambient bed", "creator": "MindByte"}
+    if music:
+        mixed = os.path.join(workdir, "mixed.mp3")
+        mix_background_music(audio, music_path, DARK_SHORT_SECONDS, mixed)
+        audio = mixed
+        if music["license"] != "cc0":
+            credits.append(f"Music: {music['title']} by {music['creator']} ({music['license']})")
+    if credits:
+        script["description"] += "\n\n" + "\n".join(credits)
+    render = os.path.join(workdir, "render.mp4")
+    assemble_video(clips, durations, audio, None, render, clean_visuals=True)
+    output = os.path.join(workdir, "dark-short.mp4")
+    subprocess.run(
+        ["ffmpeg", "-y", "-i", render, "-vf", "tpad=stop_mode=clone:stop_duration=0.25",
+         "-af", "apad", "-t", str(DARK_SHORT_SECONDS), "-c:v", "libx264",
+         "-preset", "veryfast", "-c:a", "aac", "-movflags", "+faststart", output],
+        check=True, capture_output=True, timeout=120,
+    )
+    captions = os.path.join(workdir, "dark-short.en.srt")
+    write_dark_short_captions(captions, lines, durations)
+    return output, captions, script, quality, compliance
+
+
+def run_dark_short(preview_dir: str = "") -> None:
+    import shutil
+
+    access_token = None if preview_dir else get_access_token()
+    attempted = set()
+    for _ in range(RUN_TOPIC_ATTEMPTS):
+        topic = DARK_SHORT_TOPICS[0] if preview_dir else select_dark_short_topic(access_token, attempted)
+        attempted.add(topic.casefold())
+        with tempfile.TemporaryDirectory() as workdir:
+            idea = score_topic_idea(topic, DARK_SHORT_PILLAR)
+            axes = ("curiosity", "emotional_impact", "global_appeal", "evergreen_value", "share_potential")
+            values = [idea.get(axis, 0) for axis in axes]
+            idea_average = sum(values) / len(values)
+            if idea_average < IDEA_SCORE_AVG_THRESHOLD or min(values) < IDEA_SCORE_MIN_AXIS:
+                continue
+            output, captions, script, quality, compliance = render_dark_short(topic, workdir)
+            checklist = run_prepublish_checklist(
+                topic, DARK_SHORT_PILLAR, script, quality, compliance, idea_average, output,
+            )
+            if not checklist["overall_pass"]:
+                raise RuntimeError(f"Dark Short failed technical checks: {checklist['failed']}")
+            print(f"[pipeline] {DARK_SHORT_SERIES}: {script['title']} ({checklist['duration']:.2f}s)")
+            if preview_dir:
+                os.makedirs(preview_dir, exist_ok=True)
+                shutil.copy2(output, preview_dir)
+                shutil.copy2(captions, preview_dir)
+                return
+
+            now = datetime.now(timezone.utc)
+            publish_at = now + timedelta(hours=PUBLISH_DELAY_HOURS)
+            video_id = upload_to_youtube(
+                access_token, output, script["title"], script["description"],
+                script["tags"], publish_at.isoformat(),
+            )
+            mark_topic_used(access_token, topic, video_id)
+            sheet_append(access_token, "Videos!A:O", [
+                video_id, script["title"], topic, "Scheduled", now.isoformat(),
+                publish_at.isoformat(), quality["score"], compliance["notes"],
+                0, 0, 0, 0, "", f"https://youtu.be/{video_id}", DARK_SHORT_SERIES,
+            ])
+            log_quality_checklist(access_token, topic, DARK_SHORT_PILLAR, checklist, video_id)
+            log_video_meta(
+                access_token, video_id, script["title"], topic, DARK_SHORT_PILLAR,
+                "short", script["sentences"][0], "hook_problem_reveal",
+                sum(len(line.split()) for line in script["sentences"]),
+                len(script["sentences"]), checklist["duration"], script["tags"],
+                series=DARK_SHORT_SERIES, cta_text=script["cta_line"],
+                visual_approach="distinct-dark-stock",
+            )
+            return
+    raise RuntimeError("No dark Short cleared the idea gate")
+
+
 def main() -> None:
     access_token = get_access_token()
     # 2026-09-21 fix: this whole topic-selection -> generate/score -> gate
@@ -4078,4 +4366,12 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    mode = os.environ.get("MINDBYTE_SHORTS_MODE", "standard")
+    if mode == "dark-preview":
+        run_dark_short(os.environ.get("MINDBYTE_PREVIEW_DIR", "preview"))
+    elif mode == "dark":
+        run_dark_short()
+    elif mode == "standard":
+        main()
+    else:
+        raise SystemExit(f"Unknown MINDBYTE_SHORTS_MODE: {mode}")
