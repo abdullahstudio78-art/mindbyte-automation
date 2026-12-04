@@ -232,6 +232,9 @@ jobs:
         # of this render-retry logic existed.
         timeout-minutes: 40
         env:
+          # Manual runs produce an artifact. Only the existing five cron runs upload.
+          MINDBYTE_SHORTS_MODE: ${{ github.event_name == 'workflow_dispatch' && 'dark-preview' || 'dark' }}
+          MINDBYTE_PREVIEW_DIR: preview
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           CEREBRAS_API_KEY: ${{ secrets.CEREBRAS_API_KEY }}
@@ -255,8 +258,17 @@ jobs:
           FACEBOOK_PAGE_ID: ${{ secrets.FACEBOOK_PAGE_ID }}
         run: python pipeline.py
 
+      - name: Save private-test render output
+        if: success() && github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: mindbyte-dark-short-preview
+          path: preview/
+          if-no-files-found: error
+          retention-days: 2
+
       - name: Alert on failure (2026-08-18 permanent fix - no more silent outages)
-        if: failure()
+        if: failure() && github.event_name == 'schedule'
         uses: ./.github/actions/alert-on-failure
         with:
           workflow-name: "Publish Video"
