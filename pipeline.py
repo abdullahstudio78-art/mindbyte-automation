@@ -4548,6 +4548,9 @@ def clear_non_captioned_trial_schedule(access_token: str) -> None:
         keep["privacyStatus"] = "private"
         result = SESSION.put(endpoint, headers=headers, params={"part": "status"},
                              json={"id": video_id, "status": keep}, timeout=30)
+        if result.status_code == 404 and not status:
+            print(f"[pipeline] previous trial {video_id} is absent from YouTube", flush=True)
+            continue
         result.raise_for_status()
         current = result.json()["status"]
         if current.get("publishAt") or current.get("privacyStatus") != "private":
