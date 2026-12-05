@@ -1,0 +1,228 @@
+"""Daily candlelit Shorts. Uses the approved MindByte renderer and existing APIs."""
+from datetime import date, datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pipeline as mb
+
+
+SERIES = "dark-psychology-candlelit-daily-v1"
+KARACHI = ZoneInfo("Asia/Karachi")
+FIRST_RELEASE_DAY = date(2026, 12, 7)
+# GitHub UTC cron -> hour and minute in UTC. Each run queues the same slot a day ahead.
+SLOTS = {
+    "0 20 * * *": (20, 0),
+    "0 1 * * *": (1, 0),
+    "30 5 * * *": (5, 30),
+    "0 11 * * *": (11, 0),
+    "30 15 * * *": (15, 30),
+}
+
+STUDY = {
+    6037430: "writer at a candlelit desk, wide",
+    6037434: "writer working at the desk",
+    6037427: "writer at the desk, portrait",
+    6037424: "pen and notebook, close-up",
+    6037665: "writer using a typewriter",
+    6037937: "writer reflecting on the couch",
+    11530072: "hands opening an old book",
+    7977624: "quill and open book lit by candles",
+}
+BAR = {
+    7266489: "trench-coat detective at the bar, portrait",
+    7265907: "detective glances to the side",
+    7265900: "detective seated in a dim room",
+    7266478: "detective's hands taking notes",
+    7266481: "detective observes the room, portrait",
+    7266487: "detective writing at the bar",
+    7265898: "detective holding a lighter",
+    7265906: "detective sits with a glass",
+}
+OFFICE = {
+    7319204: "detective enters the vintage office",
+    7319203: "detective works at a typewriter",
+    7319402: "detective seated at the desk",
+    7319408: "detective's fingers, close-up",
+    7319399: "detective studies the desk, alternate angle",
+    7319407: "detective reflects in the office",
+    7319505: "a visitor enters the detective's world",
+}
+READING_ROOM = {
+    16820074: "man reads by a window in a dark room",
+    16820070: "man reads by candlelight at a table",
+    11530072: "hands open an old book",
+    7977624: "candle and quill on an open book",
+    4562416: "woman reads in a dim room lit by candles",
+    4562412: "woman reads under a lamp",
+    6041445: "two people seated with books",
+    7001501: "person reflects over a vintage book",
+}
+SCENES = (
+    ("a candlelit writer's study", STUDY),
+    ("a vintage noir bar, with the detective as the observer", BAR),
+    ("a noir detective's office", OFFICE),
+    ("a dim reading room, using hands and objects to connect angles", READING_ROOM),
+)
+
+
+def publication_slot(cron: str, now: datetime) -> datetime:
+    hour, minute = SLOTS[" ".join(cron.split())]
+    now = now.astimezone(timezone.utc)
+    event = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if event > now:
+        event -= timedelta(days=1)
+    if now - event > timedelta(hours=3):
+        raise ValueError("Scheduled trigger is over three hours late. Its slot is skipped.")
+    return event + timedelta(days=1)
+
+
+def read_slot(rows: list, slot: datetime) -> str | None:
+    for row in rows:
+        if len(row) < 15 or row[14] != SERIES or not row[0] or not row[5]:
+            continue
+        if datetime.fromisoformat(row[5].replace("Z", "+00:00")) == slot:
+            return row[0]
+    return None
+
+
+def find_scheduled_upload(access_token: str, slot: datetime) -> str | None:
+    # Includes recent owner-only uploads, so a lost Sheet write does not duplicate a slot.
+    def get(resource: str, **params) -> list:
+        response = mb._api_call_with_retry(
+            lambda: mb.SESSION.get(
+                f"https://www.googleapis.com/youtube/v3/{resource}",
+                headers=mb.google_headers(access_token), params=params, timeout=30,
+            ),
+            _label=f"YouTube {resource}",
+        )
+        response.raise_for_status()
+        return response.json().get("items", [])
+
+    channels = get("channels", part="contentDetails", mine="true")
+    if len(channels) != 1:
+        raise RuntimeError("Could not verify the connected channel's uploads playlist")
+    playlist = channels[0]["contentDetails"]["relatedPlaylists"]["uploads"]
+    uploads = get("playlistItems", part="contentDetails", playlistId=playlist, maxResults=20)
+    ids = [item["contentDetails"]["videoId"] for item in uploads]
+    if not ids:
+        return None
+    for item in get("videos", part="snippet,status", id=",".join(ids)):
+        publish_at = item.get("status", {}).get("publishAt")
+        if not publish_at or SERIES not in item.get("snippet", {}).get("tags", []):
+            continue
+        if datetime.fromisoformat(publish_at.replace("Z", "+00:00")) == slot:
+            return item["id"]
+    return None
+
+
+def build_story(topic: str, scene: str, assets: dict, feedback: str) -> tuple:
+    prompt = f"""Write an original fictional 40-second English MindByte Short about {json.dumps(topic)}.
+Use this visual world: {scene}. Write seven spoken beats totaling 88 to 98 words.
+Open on a specific action or short line of dialogue. Build to a recognizable social
+pressure pattern, end with a practical response, and make beat seven a natural
+comment question or invitation to subscribe. Describe ordinary behavior without
+diagnosing anyone or claiming that a single behavior proves intent.
+Use the stock performer as the protagonist who notices or handles pressure. Prefer
+one visible protagonist per video. Other people can stay off-camera. Do not claim
+that a stock actor is manipulative or responsible for real wrongdoing.
+Use a different stock ID from this scene for each beat. Match the spoken action or
+emotion to each available shot. Treat close-ups as scene details and avoid inventing
+visuals the shots cannot show. Pick the opening shot for the opening action.
+Available shots: {json.dumps(assets)}
+Feedback from the last attempt: {feedback or "none"}.
+Return JSON with title (max 90 characters), description (one plain-language
+sentence), sentences (exactly seven strings), and asset_ids (seven integers in order)."""
+    story = json.loads(mb.call_groq(prompt))
+    if not isinstance(story, dict):
+        raise ValueError("Expected a story object")
+    title, description = story.get("title"), story.get("description")
+    lines, ids = story.get("sentences"), story.get("asset_ids")
+    if not isinstance(title, str) or not title.strip() or len(title) > 90:
+        raise ValueError("Use a clear, specific title under 91 characters")
+    if not isinstance(description, str) or not description.strip() or len(description) > 500:
+        raise ValueError("Supply one short description")
+    if not isinstance(lines, list) or len(lines) != 7 or not all(
+        isinstance(line, str) and line.strip() for line in lines
+    ):
+        raise ValueError("Supply seven distinct spoken beats")
+    if len({line.strip().casefold() for line in lines}) != 7:
+        raise ValueError("A spoken beat was repeated")
+    if not 88 <= len(" ".join(lines).split()) <= 98:
+        raise ValueError("Use 88 to 98 spoken words including the final CTA")
+    if not isinstance(ids, list) or len(ids) != 7 or not all(
+        type(asset_id) is int and asset_id in assets for asset_id in ids
+    ) or len(set(ids)) != 7:
+        raise ValueError("Use seven distinct approved footage IDs from the scene")
+
+    script = {"title": title, "description": description, "sentences": lines}
+    compliance = mb.compliance_check(script)
+    if not compliance["passed"]:
+        raise ValueError(f"Compliance review: {compliance['notes']}")
+    return (title.strip(), tuple(line.strip() for line in lines), tuple(ids)), description.strip()
+
+
+def main() -> None:
+    cron = os.environ.get("MINDBYTE_SCHEDULE", "")
+    preview = not cron
+    now = datetime.now(timezone.utc)
+    access_token = None
+    slot = None
+    if preview:
+        day_number, slot_number = 0, 0
+        topic = "When someone asks for secrecy before saying what they want"
+    else:
+        slot = publication_slot(cron, now)
+        local_day = slot.astimezone(KARACHI).date()
+        if local_day < FIRST_RELEASE_DAY:
+            print(f"[daily] {slot.isoformat()} precedes the first approved release date")
+            return
+        day_number = (local_day - FIRST_RELEASE_DAY).days
+        slot_number = list(SLOTS).index(" ".join(cron.split()))
+        access_token = mb.get_access_token()
+        rows = mb.sheet_get(access_token, "Videos!A2:O")
+        existing = read_slot(rows, slot)
+        if existing:
+            print(f"[daily] Slot {slot.isoformat()} already scheduled as {existing}")
+            return
+        existing = find_scheduled_upload(access_token, slot)
+        if existing:
+            print(f"[daily] YouTube already has {existing} for {slot.isoformat()}")
+            return
+        used = {row[0].strip().casefold() for row in mb.sheet_get(access_token, "UsedTopics!A2:A") if row}
+        # Avoid the first topic, which is close to the approved favor pilot.
+        topics = mb.DARK_SHORT_TOPICS[1:]
+        offset = (day_number * len(SLOTS) + slot_number) % len(topics)
+        topic = next((candidate for candidate in topics[offset:] + topics[:offset]
+                      if candidate.casefold() not in used), None)
+        if topic is None:
+            topic = mb.select_dark_short_topic(access_token, {mb.DARK_SHORT_TOPICS[0].casefold()})
+
+    scene, assets = SCENES[(day_number + slot_number) % len(SCENES)]
+    feedback = ""
+    for _ in range(3):
+        try:
+            story, brief = build_story(topic, scene, assets, feedback)
+        except ValueError as error:
+            feedback = str(error)
+            continue
+        title, _, ids = story
+        credits = "Pexels footage: " + ", ".join(f"https://www.pexels.com/video/{asset_id}/" for asset_id in ids)
+        description = f"{brief}\n\nA fictional MindByte story.\n{credits}\n\n#Psychology #HumanBehavior #MindByte"
+        preview_path = Path("preview", "mindbyte-candlelit.mp4") if preview else None
+        try:
+            mb.schedule_authored_trial(
+                access_token, story, slot, topic=topic, series=SERIES,
+                description=description, preview_path=preview_path,
+            )
+        except mb.TrialNarrationError as error:
+            feedback = f"{error} Choose natural, short sentences near 90 words."
+            continue
+        print(f"[daily] {title} — scene: {scene}; distinct stock IDs: {list(ids)}")
+        return
+    raise RuntimeError(f"Story and narration checks did not pass: {feedback}")
+
+
+if __name__ == "__main__":
+    main()
