@@ -46,7 +46,12 @@ on:
     - cron: '0 11 * * *'
     - cron: '30 15 * * *'
     - cron: '0 20 * * *'
+  # Manual dispatch produces a preview artifact and never uploads.
   workflow_dispatch: {}
+
+concurrency:
+  group: mindbyte-candlelit-shorts
+  cancel-in-progress: false
 
 jobs:
   publish:
@@ -69,6 +74,9 @@ jobs:
       PYTHONUNBUFFERED: "1"
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: 386812c7b2f22f729485718d2dffb015edf55dab
+          persist-credentials: false
 
       - uses: actions/setup-python@v5
         with:
@@ -189,7 +197,7 @@ jobs:
           echo "[pip install] all attempts failed"
           exit 1
 
-      - name: Run pipeline
+      - name: Render approved Shorts format
         # 2026-08-21: runs #97 and #104 both silently ran the full 30-minute
         # JOB timeout and got cancelled - no video, no failure email, nothing
         # in the run log past the first line. Root cause: this step had no
@@ -242,18 +250,19 @@ jobs:
           OAUTH_REFRESH_TOKEN: ${{ secrets.OAUTH_REFRESH_TOKEN }}
           YOUTUBE_CHANNEL_ID: ${{ secrets.YOUTUBE_CHANNEL_ID }}
           GOOGLE_SHEET_ID: ${{ secrets.GOOGLE_SHEET_ID }}
-          # TikTok cross-post (added 2026-07-23) - tiktok_publish.py no-ops
-          # cleanly if these aren't set yet (app registration/audit still
-          # pending), so this is safe to leave in place before setup finishes.
-          TIKTOK_CLIENT_KEY: ${{ secrets.TIKTOK_CLIENT_KEY }}
-          TIKTOK_CLIENT_SECRET: ${{ secrets.TIKTOK_CLIENT_SECRET }}
-          TIKTOK_REFRESH_TOKEN: ${{ secrets.TIKTOK_REFRESH_TOKEN }}
-          TIKTOK_PRIVACY_LEVEL: ${{ secrets.TIKTOK_PRIVACY_LEVEL }}
-          # Facebook cross-post (added 2026-08-19) - facebook_publish.py
-          # no-ops cleanly if these aren't set.
-          FACEBOOK_PAGE_ACCESS_TOKEN: ${{ secrets.FACEBOOK_PAGE_ACCESS_TOKEN }}
-          FACEBOOK_PAGE_ID: ${{ secrets.FACEBOOK_PAGE_ID }}
-        run: python pipeline.py
+          MINDBYTE_SCHEDULE: ${{ github.event.schedule }}
+        run: |
+          python -m py_compile pipeline.py candlelit_daily.py
+          python candlelit_daily.py
+
+      - name: Save private preview
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: mindbyte-candlelit-preview
+          path: preview/mindbyte-candlelit.mp4
+          if-no-files-found: error
+          retention-days: 2
 
       - name: Alert on failure (2026-08-18 permanent fix - no more silent outages)
         if: failure()
