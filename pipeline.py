@@ -3858,7 +3858,7 @@ def render_dark_short(topic: str, workdir: str) -> tuple:
     return output, captions, script, quality, compliance
 
 
-def run_dark_short(preview_dir: str = "") -> None:
+def run_dark_short(preview_dir: str = "", scheduled_for: datetime | None = None) -> None:
     import shutil
 
     access_token = None if preview_dir else get_access_token()
@@ -3887,17 +3887,20 @@ def run_dark_short(preview_dir: str = "") -> None:
                 return
 
             now = datetime.now(timezone.utc)
-            publish_at = now + timedelta(hours=PUBLISH_DELAY_HOURS)
+            publish_at = scheduled_for or now + timedelta(hours=PUBLISH_DELAY_HOURS)
+            if publish_at <= now + timedelta(minutes=15):
+                raise RuntimeError("YouTube release slot is too close for a safe scheduled upload")
             video_id = upload_to_youtube(
                 access_token, output, script["title"], script["description"],
                 script["tags"], publish_at.isoformat(),
             )
-            mark_topic_used(access_token, topic, video_id)
+            print(f"[pipeline] scheduled {video_id} for {publish_at.isoformat()}")
             sheet_append(access_token, "Videos!A:O", [
                 video_id, script["title"], topic, "Scheduled", now.isoformat(),
                 publish_at.isoformat(), quality["score"], compliance["notes"],
                 0, 0, 0, 0, "", f"https://youtu.be/{video_id}", DARK_SHORT_SERIES,
             ])
+            mark_topic_used(access_token, topic, video_id)
             log_quality_checklist(access_token, topic, DARK_SHORT_PILLAR, checklist, video_id)
             log_video_meta(
                 access_token, video_id, script["title"], topic, DARK_SHORT_PILLAR,
@@ -4365,12 +4368,51 @@ def main() -> None:
     print("[pipeline] done")
 
 
+def dark_batch_slots(now: datetime) -> list[datetime]:
+    from zoneinfo import ZoneInfo
+
+    local = now.astimezone(ZoneInfo("Asia/Karachi"))
+    release_date = local.date() + timedelta(days=1)
+    hours = ((6, 0), (10, 30), (16, 0), (20, 30), (23, 0))
+    return [
+        datetime(release_date.year, release_date.month, release_date.day, hour, minute,
+                 tzinfo=local.tzinfo).astimezone(timezone.utc)
+        for hour, minute in hours
+    ]
+
+
+def run_dark_batch() -> None:
+    slots = dark_batch_slots(datetime.now(timezone.utc))
+    rows = sheet_get(get_access_token(), "Videos!A2:O")
+    scheduled = set()
+    for row in rows:
+        if len(row) >= 15 and row[0] and row[5] and row[14] == DARK_SHORT_SERIES:
+            try:
+                scheduled.add(datetime.fromisoformat(row[5]))
+            except ValueError:
+                continue
+    failed = []
+    for slot in slots:
+        if slot in scheduled:
+            print(f"[pipeline] dark Short already scheduled at {slot.isoformat()}")
+            continue
+        try:
+            run_dark_short(scheduled_for=slot)
+        except Exception as exc:
+            print(f"[pipeline] batch slot {slot.isoformat()} failed: {exc}")
+            failed.append(slot)
+    if failed:
+        raise RuntimeError(f"{len(failed)} of the five dark Shorts could not be scheduled")
+
+
 if __name__ == "__main__":
     mode = os.environ.get("MINDBYTE_SHORTS_MODE", "standard")
     if mode == "dark-preview":
         run_dark_short(os.environ.get("MINDBYTE_PREVIEW_DIR", "preview"))
     elif mode == "dark":
         run_dark_short()
+    elif mode == "dark-batch":
+        run_dark_batch()
     elif mode == "standard":
         main()
     else:
