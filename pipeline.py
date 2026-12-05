@@ -4452,7 +4452,7 @@ def fetch_trial_stock(asset_ids: tuple, workdir: str) -> list:
     return clips
 
 
-CAPTIONED_SAMPLE_SERIES = "dark-psychology-captioned-sample"
+CAPTIONED_SAMPLE_SERIES = "dark-psychology-candlelit-sample"
 NON_CAPTIONED_TRIAL_IDS = ("I9KP0C78aiQ", "fmA-UhTlP4E", "l8AqGbHPkww", "ht_iznzL9cQ")
 
 
@@ -4520,7 +4520,7 @@ def schedule_authored_trial(access_token: str, story: tuple, slot: datetime) -> 
         log_video_meta(access_token, video_id, title, title, DARK_SHORT_PILLAR, "short",
                        lines[0], "hook_problem_reveal", len(" ".join(lines).split()), len(lines),
                        info["duration"], tags, series=CAPTIONED_SAMPLE_SERIES, cta_text=lines[-1],
-                       visual_approach="curated-distinct-dark-stock")
+                       visual_approach="curated-distinct-candlelit-stock")
         return video_id
 
 
@@ -4558,18 +4558,28 @@ def clear_non_captioned_trial_schedule(access_token: str) -> None:
         print(f"[pipeline] made previous trial {video_id} private and unscheduled", flush=True)
 
 
+CANDLELIT_SAMPLE = ("When a Favor Comes With Strings", (
+    "A friend pays your rent. Three weeks later, he asks you to lie for him.",
+    "You say no. He slides the old receipt across the table.",
+    "Then he asks one question. Where would you be without me?",
+    "Now you feel like you have to choose between being honest and being grateful.",
+    "Before you answer, ask yourself what you actually agreed to when he helped.",
+    "You can say, I appreciate what you did. I still won't lie for you.",
+    "Have you ever had a favor come with strings? Tell us what gave it away.",
+), (6037430, 6037434, 6037427, 6037424, 11530072, 6037665, 6037420))
+
+
 def run_captioned_sample() -> None:
     from zoneinfo import ZoneInfo
 
     access_token = get_access_token()
-    clear_non_captioned_trial_schedule(access_token)
     rows = sheet_get(access_token, "Videos!A2:O")
     if any(len(row) >= 15 and row[0] and row[14] == CAPTIONED_SAMPLE_SERIES for row in rows):
-        print("[pipeline] Captioned sample was already scheduled. Nothing else will upload.")
+        print("[pipeline] Candlelit sample was already scheduled. Nothing else will upload.")
         return
     local = datetime.now(ZoneInfo("Asia/Karachi"))
     slot = (local + timedelta(days=1)).replace(hour=20, minute=30, second=0, microsecond=0)
-    schedule_authored_trial(access_token, DARK_TRIAL[0], slot.astimezone(timezone.utc))
+    schedule_authored_trial(access_token, CANDLELIT_SAMPLE, slot.astimezone(timezone.utc))
 
 
 if __name__ == "__main__":
