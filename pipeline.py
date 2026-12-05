@@ -4456,13 +4456,26 @@ CAPTIONED_SAMPLE_SERIES = "dark-psychology-candlelit-sample"
 NON_CAPTIONED_TRIAL_IDS = ("I9KP0C78aiQ", "fmA-UhTlP4E", "l8AqGbHPkww", "ht_iznzL9cQ")
 
 
-def schedule_authored_trial(access_token: str, story: tuple, slot: datetime) -> str:
+class TrialNarrationError(ValueError):
+    """Narration cannot fit the Short without sounding rushed or slowed."""
+
+
+def schedule_authored_trial(
+    access_token: str | None, story: tuple, slot: datetime | None, *,
+    topic: str = "", series: str = CAPTIONED_SAMPLE_SERIES, description: str = "",
+    preview_path=None,
+) -> str:
+    if preview_path is None and (not access_token or slot is None):
+        raise ValueError("Publishing requires an authenticated channel and a release slot")
     title, lines, asset_ids = story
     if len(lines) != len(asset_ids):
         raise ValueError("Every trial line needs a distinct footage slot")
     with tempfile.TemporaryDirectory() as workdir:
         raw_voice, durations = generate_voiceover_segments(lines, workdir, DARK_SHORT_PILLAR)
-        voice, durations = fit_dark_short_voice(raw_voice, durations, workdir)
+        try:
+            voice, durations = fit_dark_short_voice(raw_voice, durations, workdir)
+        except ValueError as error:
+            raise TrialNarrationError(str(error)) from error
         clips = fetch_trial_stock(asset_ids, workdir)
         # Extend only short source motions to fit the narration. Never loop footage.
         for i, (clip, duration) in enumerate(zip(clips, durations, strict=True)):
@@ -4504,22 +4517,35 @@ def schedule_authored_trial(access_token: str, story: tuple, slot: datetime) -> 
         info = ffprobe_video_info(output)
         if (info["width"], info["height"]) != (REQUIRED_WIDTH, REQUIRED_HEIGHT) or not info["has_audio"] or abs(info["duration"] - 40) > 0.08:
             raise RuntimeError(f"Trial render did not meet format checks: {info}")
+        if preview_path is not None:
+            import shutil
+
+            os.makedirs(os.path.dirname(preview_path) or ".", exist_ok=True)
+            shutil.copy2(output, preview_path)
+            print(f"[pipeline] Preview passed the render checks: {info}")
+            return ""
         now = datetime.now(timezone.utc)
         if slot <= now + timedelta(minutes=15):
             raise RuntimeError("YouTube release slot is too close for a scheduled upload")
         tags = ["dark psychology", "human behavior", "social pressure", "boundaries", "MindByte"]
-        description = f"{title}. A fictional MindByte story about recognizing everyday pressure. #Psychology #HumanBehavior #MindByte"
+        if series != CAPTIONED_SAMPLE_SERIES:
+            tags.append(series)
+        description = description or (
+            f"{title}. A fictional MindByte story about recognizing everyday pressure. "
+            "#Psychology #HumanBehavior #MindByte"
+        )
+        topic = topic or title
         video_id = upload_to_youtube(access_token, output, title, description, tags, slot.isoformat())
         print(f"[pipeline] scheduled {video_id} for {slot.isoformat()}: {title}", flush=True)
         sheet_append(access_token, "Videos!A:O", [
-            video_id, title, title, "Scheduled", now.isoformat(), slot.isoformat(),
+            video_id, title, topic, "Scheduled", now.isoformat(), slot.isoformat(),
             "", "Authored trial script; render checks passed", 0, 0, 0, 0, "",
-            f"https://youtu.be/{video_id}", CAPTIONED_SAMPLE_SERIES,
+            f"https://youtu.be/{video_id}", series,
         ])
-        mark_topic_used(access_token, title, video_id)
-        log_video_meta(access_token, video_id, title, title, DARK_SHORT_PILLAR, "short",
+        mark_topic_used(access_token, topic, video_id)
+        log_video_meta(access_token, video_id, title, topic, DARK_SHORT_PILLAR, "short",
                        lines[0], "hook_problem_reveal", len(" ".join(lines).split()), len(lines),
-                       info["duration"], tags, series=CAPTIONED_SAMPLE_SERIES, cta_text=lines[-1],
+                       info["duration"], tags, series=series, cta_text=lines[-1],
                        visual_approach="curated-distinct-candlelit-stock")
         return video_id
 
