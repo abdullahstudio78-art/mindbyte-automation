@@ -236,8 +236,8 @@ jobs:
         # of this render-retry logic existed.
         timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 210 || 40 }}
         env:
-          # Manual launch schedules one day. Recurring runs need explicit enablement.
-          MINDBYTE_SHORTS_MODE: ${{ github.event_name == 'workflow_dispatch' && 'dark-batch' || 'dark' }}
+          # Manual launch schedules one captioned sample. Recurring runs need explicit enablement.
+          MINDBYTE_SHORTS_MODE: ${{ github.event_name == 'workflow_dispatch' && 'captioned-sample' || 'dark' }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           CEREBRAS_API_KEY: ${{ secrets.CEREBRAS_API_KEY }}
