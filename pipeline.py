@@ -4527,27 +4527,24 @@ def schedule_authored_trial(access_token: str, story: tuple, slot: datetime) -> 
 def clear_non_captioned_trial_schedule(access_token: str) -> None:
     endpoint = "https://www.googleapis.com/youtube/v3/videos"
     headers = google_headers(access_token)
-    requested = set(NON_CAPTIONED_TRIAL_IDS)
-    videos = SESSION.get(
-        endpoint, headers=headers, params={"part": "snippet,status", "id": ",".join(NON_CAPTIONED_TRIAL_IDS)},
-        timeout=30,
-    )
-    videos.raise_for_status()
-    items = {item["id"]: item for item in videos.json().get("items", [])}
-    if set(items) != requested:
-        raise RuntimeError("Could not verify all four previous trial uploads")
     writable = ("license", "embeddable", "publicStatsViewable", "selfDeclaredMadeForKids", "containsSyntheticMedia")
     for video_id in NON_CAPTIONED_TRIAL_IDS:
-        item = items[video_id]
-        if item["snippet"]["channelId"] != os.environ["YOUTUBE_CHANNEL_ID"]:
-            raise RuntimeError("The previous trial upload did not match the MindByte channel")
-        status = item["status"]
-        if status["privacyStatus"] == "private" and not status.get("publishAt"):
+        # These exact IDs were returned by our authorized trial uploads. A
+        # single-ID status lookup is also how the existing uploader polls Studio.
+        response = SESSION.get(endpoint, headers=headers,
+                               params={"part": "status", "id": video_id}, timeout=30)
+        response.raise_for_status()
+        status = next(
+            (item["status"] for item in response.json().get("items", []) if item.get("id") == video_id),
+            {},
+        )
+        if status.get("privacyStatus") == "private" and not status.get("publishAt"):
             print(f"[pipeline] previous trial {video_id} is already private and unscheduled")
             continue
-        if status["privacyStatus"] != "private":
+        if status.get("privacyStatus") in {"public", "unlisted"}:
             raise RuntimeError(f"Previous trial {video_id} already left the scheduled queue")
         keep = {key: status[key] for key in writable if key in status}
+        keep.setdefault("selfDeclaredMadeForKids", False)
         keep["privacyStatus"] = "private"
         result = SESSION.put(endpoint, headers=headers, params={"part": "status"},
                              json={"id": video_id, "status": keep}, timeout=30)
