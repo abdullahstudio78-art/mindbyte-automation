@@ -50,6 +50,10 @@ on:
 
 jobs:
   publish:
+    if: github.event_name == 'workflow_dispatch' || vars.MINDBYTE_DARK_DAILY_ENABLED == 'true'
+    concurrency:
+      group: mindbyte-youtube-publishing
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     # 2026-08-27: run #125 proved the render-retry approach (adaptive
     # preset fallback within a fixed 26/30-minute box) had hit its limit -
@@ -61,7 +65,7 @@ jobs:
     # the room GitHub's free runners already allow for a job like this.
     # Widened to 45 min (from 30) so a genuinely slow/throttled runner day
     # has real space to finish instead of racing the same wall every time.
-    timeout-minutes: 45
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 230 || 45 }}
     permissions:
       contents: read
       issues: write
@@ -230,11 +234,10 @@ jobs:
         # in pipeline.py) has genuine room to actually finish on a slow
         # runner instead of being squeezed by a ceiling picked before any
         # of this render-retry logic existed.
-        timeout-minutes: 40
+        timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 210 || 40 }}
         env:
-          # Manual runs produce an artifact. Only the existing five cron runs upload.
-          MINDBYTE_SHORTS_MODE: ${{ github.event_name == 'workflow_dispatch' && 'dark-preview' || 'dark' }}
-          MINDBYTE_PREVIEW_DIR: preview
+          # Manual launch schedules one day. Recurring runs need explicit enablement.
+          MINDBYTE_SHORTS_MODE: ${{ github.event_name == 'workflow_dispatch' && 'dark-batch' || 'dark' }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           CEREBRAS_API_KEY: ${{ secrets.CEREBRAS_API_KEY }}
@@ -258,17 +261,8 @@ jobs:
           FACEBOOK_PAGE_ID: ${{ secrets.FACEBOOK_PAGE_ID }}
         run: python pipeline.py
 
-      - name: Save private-test render output
-        if: success() && github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v4
-        with:
-          name: mindbyte-dark-short-preview
-          path: preview/
-          if-no-files-found: error
-          retention-days: 2
-
       - name: Alert on failure (2026-08-18 permanent fix - no more silent outages)
-        if: failure() && github.event_name == 'schedule'
+        if: failure()
         uses: ./.github/actions/alert-on-failure
         with:
           workflow-name: "Publish Video"
