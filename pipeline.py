@@ -4452,6 +4452,10 @@ def fetch_trial_stock(asset_ids: tuple, workdir: str) -> list:
     return clips
 
 
+CAPTIONED_SAMPLE_SERIES = "dark-psychology-captioned-sample"
+NON_CAPTIONED_TRIAL_IDS = ("I9KP0C78aiQ", "fmA-UhTlP4E", "l8AqGbHPkww", "ht_iznzL9cQ")
+
+
 def schedule_authored_trial(access_token: str, story: tuple, slot: datetime) -> str:
     title, lines, asset_ids = story
     if len(lines) != len(asset_ids):
@@ -4481,8 +4485,15 @@ def schedule_authored_trial(access_token: str, story: tuple, slot: datetime) -> 
         )
         audio = os.path.join(workdir, "mix.mp3")
         mix_background_music(voice, music, DARK_SHORT_SECONDS, audio)
+        captions = os.path.join(workdir, "captions.ass")
+        watermark = os.path.join(workdir, "watermark.png")
+        subscribe_badge = os.path.join(workdir, "subscribe.png")
+        build_ass(lines, durations, captions)
+        build_watermark_png(watermark)
+        build_subscribe_badge(subscribe_badge, DARK_SHORT_PILLAR)
         render = os.path.join(workdir, "render.mp4")
-        assemble_video(clips, durations, audio, None, render, clean_visuals=True)
+        assemble_video(clips, durations, audio, captions, render,
+                       watermark_path=watermark, subscribe_badge_path=subscribe_badge)
         output = os.path.join(workdir, "dark-trial.mp4")
         subprocess.run(
             ["ffmpeg", "-y", "-i", render, "-vf", "tpad=stop_mode=clone:stop_duration=0.25",
@@ -4503,52 +4514,62 @@ def schedule_authored_trial(access_token: str, story: tuple, slot: datetime) -> 
         sheet_append(access_token, "Videos!A:O", [
             video_id, title, title, "Scheduled", now.isoformat(), slot.isoformat(),
             "", "Authored trial script; render checks passed", 0, 0, 0, 0, "",
-            f"https://youtu.be/{video_id}", DARK_SHORT_SERIES,
+            f"https://youtu.be/{video_id}", CAPTIONED_SAMPLE_SERIES,
         ])
         mark_topic_used(access_token, title, video_id)
         log_video_meta(access_token, video_id, title, title, DARK_SHORT_PILLAR, "short",
                        lines[0], "hook_problem_reveal", len(" ".join(lines).split()), len(lines),
-                       info["duration"], tags, series=DARK_SHORT_SERIES, cta_text=lines[-1],
+                       info["duration"], tags, series=CAPTIONED_SAMPLE_SERIES, cta_text=lines[-1],
                        visual_approach="curated-distinct-dark-stock")
         return video_id
 
 
-def dark_batch_slots(now: datetime) -> list[datetime]:
+def clear_non_captioned_trial_schedule(access_token: str) -> None:
+    endpoint = "https://www.googleapis.com/youtube/v3/videos"
+    headers = google_headers(access_token)
+    requested = set(NON_CAPTIONED_TRIAL_IDS)
+    videos = SESSION.get(
+        endpoint, headers=headers, params={"part": "snippet,status", "id": ",".join(NON_CAPTIONED_TRIAL_IDS)},
+        timeout=30,
+    )
+    videos.raise_for_status()
+    items = {item["id"]: item for item in videos.json().get("items", [])}
+    if set(items) != requested:
+        raise RuntimeError("Could not verify all four previous trial uploads")
+    writable = ("license", "embeddable", "publicStatsViewable", "selfDeclaredMadeForKids", "containsSyntheticMedia")
+    for video_id in NON_CAPTIONED_TRIAL_IDS:
+        item = items[video_id]
+        if item["snippet"]["channelId"] != os.environ["YOUTUBE_CHANNEL_ID"]:
+            raise RuntimeError("The previous trial upload did not match the MindByte channel")
+        status = item["status"]
+        if status["privacyStatus"] == "private" and not status.get("publishAt"):
+            print(f"[pipeline] previous trial {video_id} is already private and unscheduled")
+            continue
+        if status["privacyStatus"] != "private":
+            raise RuntimeError(f"Previous trial {video_id} already left the scheduled queue")
+        keep = {key: status[key] for key in writable if key in status}
+        keep["privacyStatus"] = "private"
+        result = SESSION.put(endpoint, headers=headers, params={"part": "status"},
+                             json={"id": video_id, "status": keep}, timeout=30)
+        result.raise_for_status()
+        current = result.json()["status"]
+        if current.get("publishAt") or current.get("privacyStatus") != "private":
+            raise RuntimeError(f"YouTube did not confirm unscheduling {video_id}")
+        print(f"[pipeline] made previous trial {video_id} private and unscheduled", flush=True)
+
+
+def run_captioned_sample() -> None:
     from zoneinfo import ZoneInfo
 
-    local = now.astimezone(ZoneInfo("Asia/Karachi"))
-    release_date = local.date() + timedelta(days=1)
-    hours = ((6, 0), (10, 30), (16, 0), (20, 30), (23, 0))
-    return [
-        datetime(release_date.year, release_date.month, release_date.day, hour, minute,
-                 tzinfo=local.tzinfo).astimezone(timezone.utc)
-        for hour, minute in hours
-    ]
-
-
-def run_dark_batch() -> None:
-    slots = dark_batch_slots(datetime.now(timezone.utc))
     access_token = get_access_token()
+    clear_non_captioned_trial_schedule(access_token)
     rows = sheet_get(access_token, "Videos!A2:O")
-    scheduled = set()
-    for row in rows:
-        if len(row) >= 15 and row[0] and row[5] and row[14] == DARK_SHORT_SERIES:
-            try:
-                scheduled.add(datetime.fromisoformat(row[5]))
-            except ValueError:
-                continue
-    failed = []
-    for story, slot in zip(DARK_TRIAL, slots, strict=True):
-        if slot in scheduled:
-            print(f"[pipeline] dark Short already scheduled at {slot.isoformat()}")
-            continue
-        try:
-            schedule_authored_trial(access_token, story, slot)
-        except Exception as exc:
-            print(f"[pipeline] batch slot {slot.isoformat()} failed: {exc}")
-            failed.append(slot)
-    if failed:
-        raise RuntimeError(f"{len(failed)} of the five dark Shorts could not be scheduled")
+    if any(len(row) >= 15 and row[0] and row[14] == CAPTIONED_SAMPLE_SERIES for row in rows):
+        print("[pipeline] Captioned sample was already scheduled. Nothing else will upload.")
+        return
+    local = datetime.now(ZoneInfo("Asia/Karachi"))
+    slot = (local + timedelta(days=1)).replace(hour=20, minute=30, second=0, microsecond=0)
+    schedule_authored_trial(access_token, DARK_TRIAL[0], slot.astimezone(timezone.utc))
 
 
 if __name__ == "__main__":
@@ -4557,8 +4578,8 @@ if __name__ == "__main__":
         run_dark_short(os.environ.get("MINDBYTE_PREVIEW_DIR", "preview"))
     elif mode == "dark":
         run_dark_short()
-    elif mode == "dark-batch":
-        run_dark_batch()
+    elif mode == "captioned-sample":
+        run_captioned_sample()
     elif mode == "standard":
         main()
     else:
