@@ -4368,6 +4368,151 @@ def main() -> None:
     print("[pipeline] done")
 
 
+# The first-day batch uses approved-format scripts and separately selected stock.
+# The automated daily path is kept separate until the trial is reviewed.
+DARK_TRIAL = (
+    ("When a Favor Turns Into a Debt", (
+        "They helped you once. Now every time you say no, they bring it up.",
+        "Last month, they drove you home.",
+        "Tonight, they want you to cancel your plans.",
+        "You tell them you can’t, and they say, after everything I’ve done for you?",
+        "Suddenly, you stop thinking about your plans and start defending your character.",
+        "That’s the switch. Gratitude can be real without turning into an obligation.",
+        "Try saying, I appreciated your help.",
+        "I’m still not available tonight.",
+        "If that sounds familiar, subscribe for more patterns hiding in plain sight.",
+    ), (33717344, 11349390, 7942761, 6466588, 12291839, 9943158, 26791723, 9943144, 11349329)),
+    ("They Keep Changing the Rules", (
+        "They gave you one condition. You met it. Then came another.",
+        "You finish the work, and suddenly they say the real test was how you did it.",
+        "You fix that too, and now it’s about your attitude.",
+        "At some point, a new demand can look like progress.",
+        "You’re still busy trying to meet it.",
+        "Pause and ask, what did we actually agree on?",
+        "If the answer keeps changing, put the next agreement in writing.",
+        "Do that before you agree to more.",
+        "Subscribe for more ways to spot when the rules move.",
+    ), (9943144, 27860328, 7942761, 33717344, 12291839, 6466588, 7579664, 9943158, 11349329)),
+    ("When Silence Follows a No", (
+        "You say no. Their replies stop.",
+        "By midnight, you’re drafting an apology for having plans.",
+        "Silence can mean someone genuinely needs space.",
+        "Watch whether they repeatedly disappear after you set a limit.",
+        "Then they return only when you give in.",
+        "A real pause leaves room for both people to come back and talk.",
+        "Try, I’m here when you’re ready to talk.",
+        "My answer is still the same.",
+        "Subscribe for more stories about the pressure we miss.",
+    ), (7942761, 30285725, 11349390, 9943158, 6466588, 12291839, 9943144, 26791723, 33717344)),
+    ("The Fake Deadline", (
+        "They say you have ten minutes to decide.",
+        "You haven’t even read what you’re agreeing to.",
+        "You stop asking whether the offer makes sense, and start worrying about losing it.",
+        "Real deadlines exist.",
+        "But if someone won’t explain why the clock is running, ask who benefits from you hurrying.",
+        "Try one line. I need time to read it.",
+        "If that means I miss it, I can live with that.",
+        "You can choose at your own pace.",
+        "Subscribe for more ways to notice pressure before it makes the decision for you.",
+    ), (29862379, 27860328, 7942761, 7034348, 33717344, 7579664, 6466588, 12291839, 11349329)),
+    ("When a Joke Becomes a Test", (
+        "They make a joke about you in front of everyone.",
+        "When you say it hurt, they ask why you can’t take a joke.",
+        "Now you’re defending your sense of humor instead of talking about what was said.",
+        "One bad joke can be a mistake.",
+        "What matters is what happens once you tell them where the line is.",
+        "Try saying, you can think it’s funny.",
+        "I’m asking you not to say it about me again.",
+        "Their reaction tells you what they do with that line.",
+        "Subscribe for more stories about the everyday pressure we miss.",
+    ), (5019323, 34659661, 9943144, 11349390, 33717344, 6466588, 7942761, 12291839, 11349329)),
+)
+
+
+def fetch_trial_stock(asset_ids: tuple, workdir: str) -> list:
+    if len(asset_ids) != len(set(asset_ids)):
+        raise ValueError("Trial footage repeats within a Short")
+    clips = []
+    for index, asset_id in enumerate(asset_ids):
+        response = _api_call_with_retry(
+            lambda: SESSION.get(
+                f"https://api.pexels.com/videos/videos/{asset_id}",
+                headers={"Authorization": PEXELS_API_KEY}, timeout=30,
+            ), _label=f"Pexels asset {asset_id}",
+        )
+        response.raise_for_status()
+        files = [f for f in response.json()["video_files"] if f.get("width") and f.get("height")
+                 and f.get("link")]
+        if not files:
+            raise RuntimeError(f"Pexels asset {asset_id} returned no video files")
+        file = min(files, key=lambda f: (f["height"] < f["width"], abs(f["height"] - 1920)))
+        path = os.path.join(workdir, f"clip_{index}.mp4")
+        download_file(file["link"], path)
+        clips.append(path)
+    return clips
+
+
+def schedule_authored_trial(access_token: str, story: tuple, slot: datetime) -> str:
+    title, lines, asset_ids = story
+    if len(lines) != len(asset_ids):
+        raise ValueError("Every trial line needs a distinct footage slot")
+    with tempfile.TemporaryDirectory() as workdir:
+        raw_voice, durations = generate_voiceover_segments(lines, workdir, DARK_SHORT_PILLAR)
+        voice, durations = fit_dark_short_voice(raw_voice, durations, workdir)
+        clips = fetch_trial_stock(asset_ids, workdir)
+        # Extend only short source motions to fit the narration. Never loop footage.
+        for i, (clip, duration) in enumerate(zip(clips, durations, strict=True)):
+            available = ffprobe_duration(clip)
+            if available >= duration:
+                continue
+            stretched = os.path.join(workdir, f"stretched_{i}.mp4")
+            subprocess.run(
+                ["ffmpeg", "-y", "-i", clip, "-vf", f"setpts={duration / available + 0.02:.6f}*PTS",
+                 "-an", "-c:v", "libx264", "-preset", "veryfast", stretched],
+                check=True, capture_output=True, timeout=120,
+            )
+            clips[i] = stretched
+        music = os.path.join(workdir, "tension.wav")
+        subprocess.run(
+            ["ffmpeg", "-y", "-f", "lavfi", "-i",
+             "aevalsrc=0.016*sin(2*PI*73.42*t)+0.007*sin(2*PI*110*t):s=24000",
+             "-af", "afade=t=in:d=0.7,afade=t=out:st=38.7:d=1.3", "-t", "40", music],
+            check=True, capture_output=True, timeout=45,
+        )
+        audio = os.path.join(workdir, "mix.mp3")
+        mix_background_music(voice, music, DARK_SHORT_SECONDS, audio)
+        render = os.path.join(workdir, "render.mp4")
+        assemble_video(clips, durations, audio, None, render, clean_visuals=True)
+        output = os.path.join(workdir, "dark-trial.mp4")
+        subprocess.run(
+            ["ffmpeg", "-y", "-i", render, "-vf", "tpad=stop_mode=clone:stop_duration=0.25",
+             "-af", "apad", "-t", "40", "-c:v", "libx264", "-preset", "veryfast",
+             "-c:a", "aac", "-movflags", "+faststart", output],
+            check=True, capture_output=True, timeout=120,
+        )
+        info = ffprobe_video_info(output)
+        if (info["width"], info["height"]) != (REQUIRED_WIDTH, REQUIRED_HEIGHT) or not info["has_audio"] or abs(info["duration"] - 40) > 0.08:
+            raise RuntimeError(f"Trial render did not meet format checks: {info}")
+        now = datetime.now(timezone.utc)
+        if slot <= now + timedelta(minutes=15):
+            raise RuntimeError("YouTube release slot is too close for a scheduled upload")
+        tags = ["dark psychology", "human behavior", "social pressure", "boundaries", "MindByte"]
+        description = f"{title}. A fictional MindByte story about recognizing everyday pressure. #Psychology #HumanBehavior #MindByte"
+        video_id = upload_to_youtube(access_token, output, title, description, tags, slot.isoformat())
+        print(f"[pipeline] scheduled {video_id} for {slot.isoformat()}: {title}", flush=True)
+        sheet_append(access_token, "Videos!A:O", [
+            video_id, title, title, "Scheduled", now.isoformat(), slot.isoformat(),
+            "", "Authored trial script; render checks passed", 0, 0, 0, 0, "",
+            f"https://youtu.be/{video_id}", DARK_SHORT_SERIES,
+        ])
+        mark_topic_used(access_token, title, video_id)
+        log_video_meta(access_token, video_id, title, title, DARK_SHORT_PILLAR, "short",
+                       lines[0], "hook_problem_reveal", len(" ".join(lines).split()), len(lines),
+                       info["duration"], tags, series=DARK_SHORT_SERIES, cta_text=lines[-1],
+                       visual_approach="curated-distinct-dark-stock")
+        return video_id
+
+
 def dark_batch_slots(now: datetime) -> list[datetime]:
     from zoneinfo import ZoneInfo
 
@@ -4383,7 +4528,8 @@ def dark_batch_slots(now: datetime) -> list[datetime]:
 
 def run_dark_batch() -> None:
     slots = dark_batch_slots(datetime.now(timezone.utc))
-    rows = sheet_get(get_access_token(), "Videos!A2:O")
+    access_token = get_access_token()
+    rows = sheet_get(access_token, "Videos!A2:O")
     scheduled = set()
     for row in rows:
         if len(row) >= 15 and row[0] and row[5] and row[14] == DARK_SHORT_SERIES:
@@ -4392,12 +4538,12 @@ def run_dark_batch() -> None:
             except ValueError:
                 continue
     failed = []
-    for slot in slots:
+    for story, slot in zip(DARK_TRIAL, slots, strict=True):
         if slot in scheduled:
             print(f"[pipeline] dark Short already scheduled at {slot.isoformat()}")
             continue
         try:
-            run_dark_short(scheduled_for=slot)
+            schedule_authored_trial(access_token, story, slot)
         except Exception as exc:
             print(f"[pipeline] batch slot {slot.isoformat()} failed: {exc}")
             failed.append(slot)
