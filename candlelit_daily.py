@@ -11,14 +11,10 @@ import pipeline as mb
 SERIES = "dark-psychology-candlelit-daily-v1"
 KARACHI = ZoneInfo("Asia/Karachi")
 FIRST_RELEASE_DAY = date(2026, 12, 7)
-# GitHub UTC cron -> hour and minute in UTC. Each run queues the same slot a day ahead.
-SLOTS = {
-    "0 20 * * *": (20, 0),
-    "0 1 * * *": (1, 0),
-    "30 5 * * *": (5, 30),
-    "0 11 * * *": (11, 0),
-    "30 15 * * *": (15, 30),
-}
+# Intended release times in Pakistan. Any scheduled run can fill missing slots.
+RELEASE_TIMES = ((1, 0), (6, 0), (10, 30), (16, 0), (20, 30))
+MIN_RELEASE_LEAD = timedelta(minutes=30)
+
 
 STUDY = {
     6037430: "writer at a candlelit desk, wide",
@@ -67,15 +63,9 @@ SCENES = (
 )
 
 
-def publication_slot(cron: str, now: datetime) -> datetime:
-    hour, minute = SLOTS[" ".join(cron.split())]
-    now = now.astimezone(timezone.utc)
-    event = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-    if event > now:
-        event -= timedelta(days=1)
-    if now - event > timedelta(hours=3):
-        raise ValueError("Scheduled trigger is over three hours late. Its slot is skipped.")
-    return event + timedelta(days=1)
+def release_slots(day: date) -> tuple[datetime, ...]:
+    return tuple(datetime(day.year, day.month, day.day, hour, minute, tzinfo=KARACHI)
+                 .astimezone(timezone.utc) for hour, minute in RELEASE_TIMES)
 
 
 def read_slot(rows: list, slot: datetime) -> str | None:
@@ -163,42 +153,26 @@ sentence), sentences (exactly seven strings), and asset_ids (seven integers in o
     return (title.strip(), tuple(line.strip() for line in lines), tuple(ids)), description.strip()
 
 
-def main() -> None:
-    cron = os.environ.get("MINDBYTE_SCHEDULE", "")
-    preview = not cron
-    now = datetime.now(timezone.utc)
-    access_token = None
-    slot = None
-    if preview:
-        day_number, slot_number = 0, 0
-        topic = "When someone asks for secrecy before saying what they want"
-    else:
-        slot = publication_slot(cron, now)
-        local_day = slot.astimezone(KARACHI).date()
-        if local_day < FIRST_RELEASE_DAY:
-            print(f"[daily] {slot.isoformat()} precedes the first approved release date")
-            return
-        day_number = (local_day - FIRST_RELEASE_DAY).days
-        slot_number = list(SLOTS).index(" ".join(cron.split()))
-        access_token = mb.get_access_token()
-        rows = mb.sheet_get(access_token, "Videos!A2:O")
-        existing = read_slot(rows, slot)
-        if existing:
-            print(f"[daily] Slot {slot.isoformat()} already scheduled as {existing}")
-            return
-        existing = find_scheduled_upload(access_token, slot)
-        if existing:
-            print(f"[daily] YouTube already has {existing} for {slot.isoformat()}")
-            return
-        used = {row[0].strip().casefold() for row in mb.sheet_get(access_token, "UsedTopics!A2:A") if row}
-        # Avoid the first topic, which is close to the approved favor pilot.
-        topics = mb.DARK_SHORT_TOPICS[1:]
-        offset = (day_number * len(SLOTS) + slot_number) % len(topics)
-        topic = next((candidate for candidate in topics[offset:] + topics[:offset]
-                      if candidate.casefold() not in used), None)
-        if topic is None:
-            topic = mb.select_dark_short_topic(access_token, {mb.DARK_SHORT_TOPICS[0].casefold()})
+def publish_slot(access_token: str, slot: datetime, day_number: int, slot_number: int) -> None:
+    rows = mb.sheet_get(access_token, "Videos!A2:O")
+    existing = read_slot(rows, slot) or find_scheduled_upload(access_token, slot)
+    if existing:
+        print(f"[daily] {slot.isoformat()} already scheduled as {existing}", flush=True)
+        return
 
+    used = {row[0].strip().casefold() for row in mb.sheet_get(access_token, "UsedTopics!A2:A") if row}
+    topics = mb.DARK_SHORT_TOPICS[1:]
+    offset = (day_number * len(RELEASE_TIMES) + slot_number) % len(topics)
+    topic = next((candidate for candidate in topics[offset:] + topics[:offset]
+                  if candidate.casefold() not in used), None)
+    if topic is None:
+        topic = mb.select_dark_short_topic(access_token, {mb.DARK_SHORT_TOPICS[0].casefold()})
+    print(f"[daily] Filling {slot.astimezone(KARACHI).isoformat()}", flush=True)
+    render_slot(topic, day_number, slot_number, access_token, slot)
+
+
+def render_slot(topic, day_number, slot_number, access_token=None, slot=None) -> None:
+    preview = slot is None
     scene, assets = SCENES[(day_number + slot_number) % len(SCENES)]
     feedback = ""
     for _ in range(3):
@@ -222,6 +196,35 @@ def main() -> None:
         print(f"[daily] {title} — scene: {scene}; distinct stock IDs: {list(ids)}")
         return
     raise RuntimeError(f"Story and narration checks did not pass: {feedback}")
+
+
+def main() -> None:
+    event = os.environ.get("GITHUB_EVENT_NAME", "workflow_dispatch")
+    requested_day = os.environ.get("MINDBYTE_RELEASE_DAY", "").strip()
+    if event != "schedule" and not requested_day:
+        render_slot("When someone asks for secrecy before saying what they want", 0, 0)
+        return
+
+    today = datetime.now(KARACHI).date()
+    day = today + timedelta(days=1) if event == "schedule" else date.fromisoformat(requested_day)
+    if not today <= day <= today + timedelta(days=1):
+        raise ValueError("Choose today or tomorrow in Pakistan time")
+    if day < FIRST_RELEASE_DAY:
+        return
+
+    access_token = mb.get_access_token()
+    errors = []
+    for slot_number, slot in enumerate(release_slots(day)):
+        if slot <= datetime.now(timezone.utc) + MIN_RELEASE_LEAD:
+            print(f"[daily] Skipping elapsed or imminent slot {slot.astimezone(KARACHI).isoformat()}", flush=True)
+            continue
+        try:
+            publish_slot(access_token, slot, (day - FIRST_RELEASE_DAY).days, slot_number)
+        except Exception as error:
+            print(f"[daily] Slot {slot.astimezone(KARACHI).isoformat()} failed: {error}", flush=True)
+            errors.append(slot)
+    if errors:
+        raise RuntimeError(f"{len(errors)} release slot(s) failed. Successful uploads are kept.")
 
 
 if __name__ == "__main__":
