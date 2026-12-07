@@ -46,8 +46,12 @@ on:
     - cron: '0 11 * * *'
     - cron: '30 15 * * *'
     - cron: '0 20 * * *'
-  # Manual dispatch produces a preview artifact and never uploads.
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      release_day:
+        description: 'Pakistan release date (YYYY-MM-DD). Leave blank for a private preview.'
+        required: false
+        type: string
 
 concurrency:
   group: mindbyte-candlelit-shorts
@@ -75,7 +79,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 386812c7b2f22f729485718d2dffb015edf55dab
+          ref: a08d9cd7b90e30b3f166baacf99baa0cb345786f
           persist-credentials: false
 
       - uses: actions/setup-python@v5
@@ -250,13 +254,13 @@ jobs:
           OAUTH_REFRESH_TOKEN: ${{ secrets.OAUTH_REFRESH_TOKEN }}
           YOUTUBE_CHANNEL_ID: ${{ secrets.YOUTUBE_CHANNEL_ID }}
           GOOGLE_SHEET_ID: ${{ secrets.GOOGLE_SHEET_ID }}
-          MINDBYTE_SCHEDULE: ${{ github.event.schedule }}
+          MINDBYTE_RELEASE_DAY: ${{ inputs.release_day }}
         run: |
           python -m py_compile pipeline.py candlelit_daily.py
           python candlelit_daily.py
 
       - name: Save private preview
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && inputs.release_day == ''
         uses: actions/upload-artifact@v4
         with:
           name: mindbyte-candlelit-preview
