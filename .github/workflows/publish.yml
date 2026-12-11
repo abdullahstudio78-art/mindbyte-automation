@@ -48,6 +48,11 @@ on:
     - cron: '0 20 * * *'
   workflow_dispatch:
     inputs:
+      hook_preview:
+        description: 'Preview the experimental opening when the release date is blank'
+        required: false
+        type: boolean
+        default: false
       release_day:
         description: 'Pakistan release date (YYYY-MM-DD). Leave blank for a private preview.'
         required: false
@@ -79,7 +84,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: a08d9cd7b90e30b3f166baacf99baa0cb345786f
+          ref: 58639306cf1415c6b0e35dc56960cec8ad4f7492
           persist-credentials: false
 
       - uses: actions/setup-python@v5
@@ -255,6 +260,7 @@ jobs:
           YOUTUBE_CHANNEL_ID: ${{ secrets.YOUTUBE_CHANNEL_ID }}
           GOOGLE_SHEET_ID: ${{ secrets.GOOGLE_SHEET_ID }}
           MINDBYTE_RELEASE_DAY: ${{ inputs.release_day }}
+          MINDBYTE_HOOK_PREVIEW: ${{ inputs.hook_preview }}
         run: |
           python -m py_compile pipeline.py candlelit_daily.py
           python candlelit_daily.py
