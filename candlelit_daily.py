@@ -14,6 +14,8 @@ FIRST_RELEASE_DAY = date(2026, 12, 7)
 # Intended release times in Pakistan. Any scheduled run can fill missing slots.
 RELEASE_TIMES = ((1, 0), (6, 0), (10, 30), (16, 0), (20, 30))
 MIN_RELEASE_LEAD = timedelta(minutes=30)
+HOOK_TEST_START = date(2026, 12, 13)
+HOOK_TEST_DAYS = 7
 
 
 STUDY = {
@@ -107,7 +109,24 @@ def find_scheduled_upload(access_token: str, slot: datetime) -> str | None:
     return None
 
 
-def build_story(topic: str, scene: str, assets: dict, feedback: str) -> tuple:
+def hook_test_variant(day: date, slot_number: int) -> str:
+    day_offset = (day - HOOK_TEST_START).days
+    if not 0 <= day_offset < HOOK_TEST_DAYS:
+        return "baseline"
+    # Move the three test positions two slots each day to balance release times.
+    return "scene_first" if (slot_number - 2 * day_offset) % len(RELEASE_TIMES) < 3 else "control"
+
+
+def build_story(topic: str, scene: str, assets: dict, feedback: str, *, scene_first: bool = False) -> tuple:
+    opening_brief = ""
+    if scene_first:
+        opening_brief = """Use a plain-English title that names the everyday conflict.
+Keep references to detectives, noir, candlelight and other scenery out of the title.
+Make beat one one short line of dialogue (at most 12 words) someone would actually
+say in that situation. Put straight double quote marks around the dialogue. Show
+the conflict immediately. Make beat six give the viewer one specific calm reply
+in direct speech they can use in the same situation."""
+
     prompt = f"""Write an original fictional 40-second English MindByte Short about {json.dumps(topic)}.
 Use this visual world: {scene}. Write seven spoken beats totaling 88 to 98 words.
 Open on a specific action or short line of dialogue. Build to a recognizable social
@@ -120,6 +139,7 @@ that a stock actor is manipulative or responsible for real wrongdoing.
 Use a different stock ID from this scene for each beat. Match the spoken action or
 emotion to each available shot. Treat close-ups as scene details and avoid inventing
 visuals the shots cannot show. Pick the opening shot for the opening action.
+{opening_brief}
 Available shots: {json.dumps(assets)}
 Feedback from the last attempt: {feedback or "none"}.
 Return JSON with title (max 90 characters), description (one plain-language
@@ -137,6 +157,10 @@ sentence), sentences (exactly seven strings), and asset_ids (seven integers in o
         isinstance(line, str) and line.strip() for line in lines
     ):
         raise ValueError("Supply seven distinct spoken beats")
+    opening_line = lines[0].strip()
+    if scene_first and (len(opening_line.split()) > 12
+                        or not (opening_line.startswith('"') and opening_line.endswith('"'))):
+        raise ValueError("Open with one quoted line of dialogue of at most 12 words")
     if len({line.strip().casefold() for line in lines}) != 7:
         raise ValueError("A spoken beat was repeated")
     if not 88 <= len(" ".join(lines).split()) <= 98:
@@ -168,16 +192,17 @@ def publish_slot(access_token: str, slot: datetime, day_number: int, slot_number
     if topic is None:
         topic = mb.select_dark_short_topic(access_token, {mb.DARK_SHORT_TOPICS[0].casefold()})
     print(f"[daily] Filling {slot.astimezone(KARACHI).isoformat()}", flush=True)
-    render_slot(topic, day_number, slot_number, access_token, slot)
+    variant = hook_test_variant(slot.astimezone(KARACHI).date(), slot_number)
+    render_slot(topic, day_number, slot_number, access_token, slot, variant=variant)
 
 
-def render_slot(topic, day_number, slot_number, access_token=None, slot=None) -> None:
+def render_slot(topic, day_number, slot_number, access_token=None, slot=None, *, variant="baseline") -> None:
     preview = slot is None
     scene, assets = SCENES[(day_number + slot_number) % len(SCENES)]
     feedback = ""
     for _ in range(3):
         try:
-            story, brief = build_story(topic, scene, assets, feedback)
+            story, brief = build_story(topic, scene, assets, feedback, scene_first=variant == "scene_first")
         except ValueError as error:
             feedback = str(error)
             continue
@@ -186,13 +211,16 @@ def render_slot(topic, day_number, slot_number, access_token=None, slot=None) ->
         description = f"{brief}\n\nA fictional MindByte story.\n{credits}\n\n#Psychology #HumanBehavior #MindByte"
         preview_path = Path("preview", "mindbyte-candlelit.mp4") if preview else None
         try:
-            mb.schedule_authored_trial(
+            video_id = mb.schedule_authored_trial(
                 access_token, story, slot, topic=topic, series=SERIES,
                 description=description, preview_path=preview_path,
             )
         except mb.TrialNarrationError as error:
             feedback = f"{error} Choose natural, short sentences near 90 words."
             continue
+        if variant != "baseline":
+            print(f"[hook-test] variant={variant} slot={slot.isoformat() if slot else 'preview'} "
+                  f"video={video_id or 'preview'}", flush=True)
         print(f"[daily] {title} — scene: {scene}; distinct stock IDs: {list(ids)}")
         return
     raise RuntimeError(f"Story and narration checks did not pass: {feedback}")
@@ -202,7 +230,8 @@ def main() -> None:
     event = os.environ.get("GITHUB_EVENT_NAME", "workflow_dispatch")
     requested_day = os.environ.get("MINDBYTE_RELEASE_DAY", "").strip()
     if event != "schedule" and not requested_day:
-        render_slot("When someone asks for secrecy before saying what they want", 0, 0)
+        preview_variant = "scene_first" if os.environ.get("MINDBYTE_HOOK_PREVIEW") == "true" else "baseline"
+        render_slot("When someone asks for secrecy before saying what they want", 0, 0, variant=preview_variant)
         return
 
     today = datetime.now(KARACHI).date()
